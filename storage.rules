@@ -1,0 +1,56 @@
+rules_version = '2';
+
+// Firebase Cloud Storage rules for RelayDesk (bucket region: northamerica-northeast2, Toronto).
+// Paste into Firebase Console -> Storage -> Rules after creating the bucket.
+// Note: Cross-service firestore.get() only supports the (default) Firestore database,
+// not RelayDesk's named database. Strict org isolation is enforced on attachment metadata
+// in firestore.rules under /tickets/{ticketId}/attachments/{attachmentId}.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedInVerified() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isSignedInVerified() && request.auth.token.email == 'raydevwood@gmail.com';
+    }
+
+    function isAllowedAttachmentType(contentType) {
+      return contentType in [
+        'image/png',
+        'image/jpeg',
+        'image/webp',
+        'image/gif',
+        'application/pdf',
+        'text/plain',
+        'text/csv'
+      ];
+    }
+
+    match /orgs/{orgId}/tickets/{ticketId}/{filename} {
+      allow get: if isSignedInVerified();
+      allow list: if false;
+      allow create: if isSignedInVerified() &&
+        orgId.matches('^[a-zA-Z0-9_-]{1,64}$') &&
+        ticketId.matches('^[a-zA-Z0-9_-]{1,64}$') &&
+        filename.matches('^[a-zA-Z0-9._-]{1,200}$') &&
+        request.resource.size > 0 &&
+        request.resource.size <= 10 * 1024 * 1024 &&
+        isAllowedAttachmentType(request.resource.contentType) &&
+        request.resource.metadata != null &&
+        request.resource.metadata.uploadedBy == request.auth.uid &&
+        request.resource.metadata.orgId == orgId &&
+        request.resource.metadata.ticketId == ticketId;
+      allow update: if false;
+      allow delete: if isAdmin() || (
+        isSignedInVerified() &&
+        resource.metadata != null &&
+        resource.metadata.uploadedBy == request.auth.uid
+      );
+    }
+  }
+}

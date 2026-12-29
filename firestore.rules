@@ -1,0 +1,539 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Shared Primitives ----------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isSignedInVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isValidShortId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isValidOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidOptionalBool(data, key) {
+      return !(key in data) || data[key] is bool;
+    }
+
+    function isAdmin() {
+      return isSignedInVerified() && (
+        request.auth.token.email == 'raydevwood@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function hasMembership() {
+      return isSignedInVerified() &&
+        exists(/databases/$(database)/documents/memberships/$(request.auth.uid));
+    }
+
+    function myMembership() {
+      return get(/databases/$(database)/documents/memberships/$(request.auth.uid)).data;
+    }
+
+    function isActiveMemberOf(orgId) {
+      return hasMembership() &&
+        myMembership().active == true &&
+        myMembership().orgId == orgId;
+    }
+
+    // ---------- Entity Validation Blueprints ----------
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        isValidOptionalString(data, 'photoURL', 500) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMembership(data) {
+      return data.keys().hasAll(['uid', 'orgId', 'role', 'displayName', 'active', 'assignedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'orgId', 'role', 'displayName', 'active', 'assignedBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        isValidShortId(data.orgId) &&
+        data.role in ['tier1', 'lead'] &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.active is bool &&
+        isValidId(data.assignedBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOrg(data) {
+      return data.keys().hasAll(['id', 'name', 'slug', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'slug', 'primaryDomain', 'defaultProjectId', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidShortId(data.id) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 64 && data.slug.matches('^[a-z0-9-]+$') &&
+        isValidOptionalString(data, 'primaryDomain', 120) &&
+        isValidOptionalString(data, 'defaultProjectId', 64) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOrgIdsList(ids) {
+      return ids is list &&
+        ids.size() <= 25 &&
+        (ids.size() == 0 || (ids[0] is string && ids[0].size() >= 1 && ids[0].size() <= 64));
+    }
+
+    function isAssignedToProject(projectData, orgId) {
+      return projectData.orgId == orgId ||
+        ('sharedOrgIds' in projectData && orgId in projectData.sharedOrgIds);
+    }
+
+    function isValidProject(data) {
+      return data.keys().hasAll(['id', 'name', 'key', 'description', 'orgId', 'gitProvider', 'gitRepo', 'status', 'ownerId', 'ticketCounter', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'key', 'description', 'orgId', 'sharedOrgIds', 'gitProvider', 'gitRepo', 'status', 'ownerId', 'ticketCounter', 'createdAt', 'updatedAt']) &&
+        isValidShortId(data.id) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        data.key is string && data.key.size() >= 2 && data.key.size() <= 10 && data.key.matches('^[A-Z0-9]+$') &&
+        data.description is string && data.description.size() <= 400 &&
+        isValidShortId(data.orgId) &&
+        (!('sharedOrgIds' in data) || isValidOrgIdsList(data.sharedOrgIds)) &&
+        data.gitProvider in ['none', 'github', 'gitlab'] &&
+        data.gitRepo is string && data.gitRepo.size() <= 160 &&
+        data.status in ['active', 'maintenance', 'archived'] &&
+        isValidId(data.ownerId) &&
+        data.ticketCounter is number && data.ticketCounter >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLabelsList(labels) {
+      return labels is list &&
+        labels.size() <= 10 &&
+        (labels.size() == 0 || (labels[0] is string && labels[0].size() <= 32));
+    }
+
+    function isValidTicket(data) {
+      return data.keys().hasAll(['id', 'ticketKey', 'title', 'description', 'orgId', 'projectId', 'reporterUid', 'reporterName', 'category', 'priority', 'queue', 'status', 'gitProvider', 'gitIssueNumber', 'gitIssueUrl', 'gitSyncState', 'labels', 'commentCount', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'ticketKey', 'title', 'description', 'orgId', 'projectId', 'reporterUid', 'reporterName', 'category', 'priority', 'queue', 'status', 'gitProvider', 'gitIssueNumber', 'gitIssueUrl', 'gitSyncState', 'labels', 'commentCount', 'rejectionReason', 'duplicateOfKey', 'createdAt', 'updatedAt']) &&
+        isValidShortId(data.id) &&
+        data.ticketKey is string && data.ticketKey.size() >= 2 && data.ticketKey.size() <= 24 && data.ticketKey.matches('^[A-Z0-9-]+$') &&
+        data.title is string && data.title.size() >= 3 && data.title.size() <= 140 &&
+        data.description is string && data.description.size() <= 4000 &&
+        isValidShortId(data.orgId) &&
+        isValidShortId(data.projectId) &&
+        isValidId(data.reporterUid) &&
+        data.reporterName is string && data.reporterName.size() >= 1 && data.reporterName.size() <= 80 &&
+        data.category in ['bug', 'feature', 'incident', 'question'] &&
+        data.priority in ['low', 'medium', 'high', 'urgent'] &&
+        data.queue in ['intake', 'fix-queue', 'backlog'] &&
+        data.status in ['open', 'triaged', 'in_progress', 'in_review', 'resolved', 'closed', 'rejected'] &&
+        data.gitProvider in ['none', 'github', 'gitlab'] &&
+        data.gitIssueNumber is number && data.gitIssueNumber >= 0 &&
+        data.gitIssueUrl is string && data.gitIssueUrl.size() <= 300 &&
+        data.gitSyncState in ['not_synced', 'synced', 'pending', 'error'] &&
+        isValidLabelsList(data.labels) &&
+        data.commentCount is number && data.commentCount >= 0 &&
+        isValidOptionalString(data, 'rejectionReason', 500) &&
+        (!('duplicateOfKey' in data) || (data.duplicateOfKey is string && data.duplicateOfKey.size() <= 24 && (data.duplicateOfKey == '' || data.duplicateOfKey.matches('^[A-Z0-9-]+$')))) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidComment(data) {
+      return data.keys().hasAll(['id', 'ticketId', 'orgId', 'authorUid', 'authorName', 'authorRole', 'body', 'source', 'visibility', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'ticketId', 'orgId', 'authorUid', 'authorName', 'authorRole', 'body', 'source', 'visibility', 'createdAt']) &&
+        isValidShortId(data.id) &&
+        isValidShortId(data.ticketId) &&
+        isValidShortId(data.orgId) &&
+        isValidId(data.authorUid) &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+        data.authorRole in ['admin', 'tier1', 'git'] &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 2000 &&
+        data.source in ['portal', 'github', 'gitlab'] &&
+        data.visibility in ['public', 'internal'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAttachment(data) {
+      return data.keys().hasAll(['id', 'ticketId', 'orgId', 'name', 'contentType', 'size', 'storagePath', 'downloadUrl', 'uploadedBy', 'uploadedByName', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'ticketId', 'orgId', 'name', 'contentType', 'size', 'storagePath', 'downloadUrl', 'uploadedBy', 'uploadedByName', 'createdAt']) &&
+        isValidShortId(data.id) &&
+        isValidShortId(data.ticketId) &&
+        isValidShortId(data.orgId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 180 &&
+        data.contentType in ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'application/pdf', 'text/plain', 'text/csv'] &&
+        data.size is number && data.size > 0 && data.size <= 10485760 &&
+        data.storagePath is string && data.storagePath.size() >= 10 && data.storagePath.size() <= 360 &&
+        data.storagePath.matches('^orgs/' + data.orgId + '/tickets/' + data.ticketId + '/[a-zA-Z0-9._-]+$') &&
+        data.downloadUrl is string && data.downloadUrl.size() >= 12 && data.downloadUrl.size() <= 1000 &&
+        data.downloadUrl.matches('^https://.+$') &&
+        isValidId(data.uploadedBy) &&
+        data.uploadedByName is string && data.uploadedByName.size() >= 1 && data.uploadedByName.size() <= 80 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPluginConfig(data) {
+      return data.keys().hasAll(['id', 'enabled', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'enabled', 'defaultRepo', 'labelPrefix', 'autoPushUrgent', 'autoRouteUrgentToFixQueue', 'webhookUrl', 'notifyOnCreate', 'notifyOnStatusChange', 'updatedBy', 'updatedAt']) &&
+        isValidShortId(data.id) &&
+        data.enabled is bool &&
+        isValidOptionalString(data, 'defaultRepo', 160) &&
+        isValidOptionalString(data, 'labelPrefix', 32) &&
+        isValidOptionalBool(data, 'autoPushUrgent') &&
+        isValidOptionalBool(data, 'autoRouteUrgentToFixQueue') &&
+        isValidOptionalString(data, 'webhookUrl', 300) &&
+        isValidOptionalBool(data, 'notifyOnCreate') &&
+        isValidOptionalBool(data, 'notifyOnStatusChange') &&
+        isValidId(data.updatedBy) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMetaState(data) {
+      return data.keys().hasAll(['id', 'seeded', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'seeded', 'updatedAt']) &&
+        isValidShortId(data.id) &&
+        data.seeded is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    // ---------- Admins ----------
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isAdmin() || (isSignedInVerified() && request.auth.uid == adminUid));
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // ---------- User Profiles & Isolated Private PII ----------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isAdmin() || (isSignedInVerified() && request.auth.uid == userId));
+      allow list: if isAdmin();
+      allow create: if isSignedInVerified() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedInVerified() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (request.auth.uid == userId && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt']))
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidShortId(docId) && (isAdmin() || (isSignedInVerified() && request.auth.uid == userId));
+        allow list: if isAdmin();
+        allow create: if isSignedInVerified() &&
+          isValidId(userId) &&
+          docId == 'info' &&
+          request.auth.uid == userId &&
+          isValidUserPrivateInfo(incoming()) &&
+          incoming().uid == request.auth.uid &&
+          incoming().email == request.auth.token.email &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isSignedInVerified() &&
+          isValidId(userId) &&
+          docId == 'info' &&
+          isValidUserPrivateInfo(incoming()) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            (request.auth.uid == userId && incoming().email == request.auth.token.email && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']))
+          );
+        allow delete: if isValidId(userId) && isAdmin();
+      }
+    }
+
+    // ---------- Org Memberships (Single Source of Truth) ----------
+    match /memberships/{userId} {
+      allow get: if isValidId(userId) && (isAdmin() || (isSignedInVerified() && request.auth.uid == userId));
+      allow list: if isAdmin();
+      allow create: if isSignedInVerified() &&
+        isValidId(userId) &&
+        isValidMembership(incoming()) &&
+        incoming().uid == userId &&
+        incoming().assignedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin() &&
+        exists(/databases/$(database)/documents/orgs/$(incoming().orgId));
+      allow update: if isSignedInVerified() &&
+        isValidId(userId) &&
+        isValidMembership(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().assignedBy == request.auth.uid &&
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['orgId', 'role', 'displayName', 'active', 'assignedBy', 'updatedAt']) &&
+        exists(/databases/$(database)/documents/orgs/$(incoming().orgId));
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // ---------- Client Organizations ----------
+    match /orgs/{orgId} {
+      allow get: if isValidShortId(orgId) && (isAdmin() || isActiveMemberOf(orgId));
+      allow list: if isAdmin() || (hasMembership() && myMembership().active == true && existing().id == myMembership().orgId);
+      allow create: if isSignedInVerified() &&
+        isValidShortId(orgId) &&
+        isValidOrg(incoming()) &&
+        incoming().id == orgId &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isSignedInVerified() &&
+        isValidShortId(orgId) &&
+        isValidOrg(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'slug', 'primaryDomain', 'defaultProjectId', 'updatedAt']);
+      allow delete: if isValidShortId(orgId) && isAdmin();
+    }
+
+    // ---------- Projects / Solutions ----------
+    match /projects/{projectId} {
+      allow get: if isValidShortId(projectId) && (
+        isAdmin() ||
+        (hasMembership() && myMembership().active == true && isAssignedToProject(existing(), myMembership().orgId))
+      );
+      allow list: if isAdmin() || (
+        hasMembership() &&
+        myMembership().active == true &&
+        (existing().orgId == myMembership().orgId || ('sharedOrgIds' in existing() && myMembership().orgId in existing().sharedOrgIds))
+      );
+      allow create: if isSignedInVerified() &&
+        isValidShortId(projectId) &&
+        isValidProject(incoming()) &&
+        incoming().id == projectId &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin() &&
+        (incoming().orgId == 'shared' || exists(/databases/$(database)/documents/orgs/$(incoming().orgId)));
+      allow update: if isSignedInVerified() &&
+        isValidShortId(projectId) &&
+        isValidProject(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'key', 'description', 'orgId', 'sharedOrgIds', 'gitProvider', 'gitRepo', 'status', 'ticketCounter', 'updatedAt'])) ||
+          (
+            hasMembership() &&
+            myMembership().active == true &&
+            isAssignedToProject(existing(), myMembership().orgId) &&
+            incoming().orgId == existing().orgId &&
+            incoming().ticketCounter == existing().ticketCounter + 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['ticketCounter', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidShortId(projectId) && isAdmin();
+    }
+
+    // ---------- Tickets ----------
+    match /tickets/{ticketId} {
+      allow get: if isValidShortId(ticketId) && (isAdmin() || isActiveMemberOf(existing().orgId));
+      allow list: if isAdmin() || (hasMembership() && myMembership().active == true && existing().orgId == myMembership().orgId);
+      allow create: if isSignedInVerified() &&
+        isValidShortId(ticketId) &&
+        isValidTicket(incoming()) &&
+        incoming().id == ticketId &&
+        incoming().reporterUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isActiveMemberOf(incoming().orgId) &&
+            incoming().status == 'open' &&
+            incoming().queue == 'intake' &&
+            incoming().gitSyncState == 'not_synced' &&
+            incoming().gitIssueNumber == 0 &&
+            incoming().gitIssueUrl == '' &&
+            incoming().commentCount == 0 &&
+            (!('rejectionReason' in incoming()) || incoming().rejectionReason == '') &&
+            (!('duplicateOfKey' in incoming()) || incoming().duplicateOfKey == '')
+          )
+        ) &&
+        exists(/databases/$(database)/documents/orgs/$(incoming().orgId)) &&
+        isAssignedToProject(get(/databases/$(database)/documents/projects/$(incoming().projectId)).data, incoming().orgId);
+      allow update: if isSignedInVerified() &&
+        isValidShortId(ticketId) &&
+        isValidTicket(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().orgId == existing().orgId &&
+        incoming().projectId == existing().projectId &&
+        incoming().reporterUid == existing().reporterUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'priority', 'queue', 'status', 'gitProvider', 'gitIssueNumber', 'gitIssueUrl', 'gitSyncState', 'labels', 'commentCount', 'rejectionReason', 'duplicateOfKey', 'updatedAt'])) ||
+          (isActiveMemberOf(existing().orgId) && existing().status != 'closed' && existing().status != 'rejected' && incoming().diff(existing()).affectedKeys().hasOnly(['description', 'priority', 'updatedAt'])) ||
+          (isActiveMemberOf(existing().orgId) && existing().status != 'closed' && existing().status != 'rejected' && incoming().commentCount == existing().commentCount + 1 && incoming().diff(existing()).affectedKeys().hasOnly(['commentCount', 'updatedAt']))
+        );
+      allow delete: if isValidShortId(ticketId) && isAdmin();
+
+      // ---------- Ticket Comments ----------
+      match /comments/{commentId} {
+        allow get: if isValidShortId(ticketId) && isValidShortId(commentId) && (
+          isAdmin() ||
+          (existing().visibility == 'public' && isActiveMemberOf(existing().orgId))
+        );
+        allow list: if isAdmin() || (
+          hasMembership() &&
+          myMembership().active == true &&
+          existing().orgId == myMembership().orgId &&
+          existing().visibility == 'public'
+        );
+        allow create: if isSignedInVerified() &&
+          isValidShortId(ticketId) &&
+          isValidShortId(commentId) &&
+          isValidComment(incoming()) &&
+          incoming().id == commentId &&
+          incoming().ticketId == ticketId &&
+          incoming().authorUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          (
+            isAdmin() ||
+            (
+              isActiveMemberOf(incoming().orgId) &&
+              incoming().authorRole == 'tier1' &&
+              incoming().source == 'portal' &&
+              incoming().visibility == 'public'
+            )
+          ) &&
+          get(/databases/$(database)/documents/tickets/$(ticketId)).data.orgId == incoming().orgId;
+        allow update, delete: if isValidShortId(ticketId) && isValidShortId(commentId) && isAdmin();
+      }
+
+      // ---------- Ticket Attachments (Storage Metadata) ----------
+      match /attachments/{attachmentId} {
+        allow get: if isValidShortId(ticketId) && isValidShortId(attachmentId) && (
+          isAdmin() ||
+          isActiveMemberOf(existing().orgId)
+        );
+        allow list: if isAdmin() || (
+          hasMembership() &&
+          myMembership().active == true &&
+          existing().orgId == myMembership().orgId
+        );
+        allow create: if isSignedInVerified() &&
+          isValidShortId(ticketId) &&
+          isValidShortId(attachmentId) &&
+          isValidAttachment(incoming()) &&
+          incoming().id == attachmentId &&
+          incoming().ticketId == ticketId &&
+          incoming().uploadedBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          get(/databases/$(database)/documents/tickets/$(ticketId)).data.orgId == incoming().orgId &&
+          (
+            isAdmin() ||
+            (
+              isActiveMemberOf(incoming().orgId) &&
+              get(/databases/$(database)/documents/tickets/$(ticketId)).data.status != 'closed' &&
+              get(/databases/$(database)/documents/tickets/$(ticketId)).data.status != 'rejected'
+            )
+          );
+        allow update: if false;
+        allow delete: if isSignedInVerified() &&
+          isValidShortId(ticketId) &&
+          isValidShortId(attachmentId) &&
+          (
+            isAdmin() ||
+            (
+              isActiveMemberOf(existing().orgId) &&
+              existing().uploadedBy == request.auth.uid &&
+              get(/databases/$(database)/documents/tickets/$(ticketId)).data.status != 'closed' &&
+              get(/databases/$(database)/documents/tickets/$(ticketId)).data.status != 'rejected'
+            )
+          );
+      }
+    }
+
+    // ---------- Plugin Configs (Non-Secret) ----------
+    match /plugins/{pluginId} {
+      allow get: if isValidShortId(pluginId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isSignedInVerified() &&
+        isValidShortId(pluginId) &&
+        isValidPluginConfig(incoming()) &&
+        incoming().id == pluginId &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isSignedInVerified() &&
+        isValidShortId(pluginId) &&
+        isValidPluginConfig(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'defaultRepo', 'labelPrefix', 'autoPushUrgent', 'autoRouteUrgentToFixQueue', 'webhookUrl', 'notifyOnCreate', 'notifyOnStatusChange', 'updatedBy', 'updatedAt']);
+      allow delete: if isValidShortId(pluginId) && isAdmin();
+    }
+
+    // ---------- Workspace Meta Sentinel ----------
+    match /meta/{metaId} {
+      allow get: if isValidShortId(metaId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isSignedInVerified() &&
+        isValidShortId(metaId) &&
+        isValidMetaState(incoming()) &&
+        incoming().id == metaId &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isSignedInVerified() &&
+        isValidShortId(metaId) &&
+        isValidMetaState(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().updatedAt == request.time &&
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['seeded', 'updatedAt']);
+      allow delete: if false;
+    }
+  }
+}

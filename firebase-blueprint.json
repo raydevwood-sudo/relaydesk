@@ -1,0 +1,236 @@
+{
+  "entities": {
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Allowlisted operator/admin account record keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "label", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Non-PII public profile record for a signed-in user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII record containing a user's verified email address.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "Membership": {
+      "title": "Membership",
+      "description": "Authoritative org assignment mapping a user UID to a single client organization.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["tier1", "lead"] },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "active": { "type": "boolean" },
+        "assignedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "orgId", "role", "displayName", "active", "assignedBy", "createdAt", "updatedAt"]
+    },
+    "ClientOrg": {
+      "title": "ClientOrg",
+      "description": "Client organization that operates its own isolated Tier 1 tech support queue.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "slug": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-z0-9\\-]+$" },
+        "primaryDomain": { "type": "string", "maxLength": 120 },
+        "defaultProjectId": { "type": "string", "maxLength": 64 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "slug", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Project": {
+      "title": "Project",
+      "description": "Managed software project/solution linked to a client org and optional Git repository.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "key": { "type": "string", "minLength": 2, "maxLength": 10, "pattern": "^[A-Z0-9]+$" },
+        "description": { "type": "string", "maxLength": 400 },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sharedOrgIds": { "type": "array", "description": "Up to 25 client org IDs sharing this project and ticket counter." },
+        "gitProvider": { "type": "string", "enum": ["none", "github", "gitlab"] },
+        "gitRepo": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["active", "maintenance", "archived"] },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ticketCounter": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "key", "description", "orgId", "gitProvider", "gitRepo", "status", "ownerId", "ticketCounter", "createdAt", "updatedAt"]
+    },
+    "Ticket": {
+      "title": "Ticket",
+      "description": "Tier 1 support request routed to intake, fix-queue, or backlog with optional bi-directional Git issue sync.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ticketKey": { "type": "string", "minLength": 2, "maxLength": 24, "pattern": "^[A-Z0-9\\-]+$" },
+        "title": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 4000 },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reporterName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "category": { "type": "string", "enum": ["bug", "feature", "incident", "question"] },
+        "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
+        "queue": { "type": "string", "enum": ["intake", "fix-queue", "backlog"] },
+        "status": { "type": "string", "enum": ["open", "triaged", "in_progress", "in_review", "resolved", "closed", "rejected"] },
+        "gitProvider": { "type": "string", "enum": ["none", "github", "gitlab"] },
+        "gitIssueNumber": { "type": "number" },
+        "gitIssueUrl": { "type": "string", "maxLength": 300 },
+        "gitSyncState": { "type": "string", "enum": ["not_synced", "synced", "pending", "error"] },
+        "labels": { "type": "array", "description": "Up to 10 short lowercase label strings." },
+        "commentCount": { "type": "number" },
+        "rejectionReason": { "type": "string", "maxLength": 500, "description": "Operator-supplied explanation shown to submitter when a ticket is rejected." },
+        "duplicateOfKey": { "type": "string", "maxLength": 24, "pattern": "^$|^[A-Z0-9-]+$", "description": "Optional canonical ticket key when rejected as duplicate." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ticketKey", "title", "description", "orgId", "projectId", "reporterUid", "reporterName", "category", "priority", "queue", "status", "gitProvider", "gitIssueNumber", "gitIssueUrl", "gitSyncState", "labels", "commentCount", "createdAt", "updatedAt"]
+    },
+    "TicketComment": {
+      "title": "TicketComment",
+      "description": "Public or internal comment synced between the support portal and Git issues.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ticketId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "authorRole": { "type": "string", "enum": ["admin", "tier1", "git"] },
+        "body": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "source": { "type": "string", "enum": ["portal", "github", "gitlab"] },
+        "visibility": { "type": "string", "enum": ["public", "internal"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ticketId", "orgId", "authorUid", "authorName", "authorRole", "body", "source", "visibility", "createdAt"]
+    },
+    "TicketAttachment": {
+      "title": "TicketAttachment",
+      "description": "Metadata for a screenshot or file uploaded to Firebase Storage (northamerica-northeast2 Toronto) and attached to a ticket.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ticketId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "contentType": { "type": "string", "enum": ["image/png", "image/jpeg", "image/webp", "image/gif", "application/pdf", "text/plain", "text/csv"] },
+        "size": { "type": "number" },
+        "storagePath": { "type": "string", "minLength": 10, "maxLength": 360 },
+        "downloadUrl": { "type": "string", "minLength": 12, "maxLength": 1000 },
+        "uploadedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uploadedByName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ticketId", "orgId", "name", "contentType", "size", "storagePath", "downloadUrl", "uploadedBy", "uploadedByName", "createdAt"]
+    },
+    "PluginConfig": {
+      "title": "PluginConfig",
+      "description": "Non-secret plugin configuration managed by the solo operator (secrets stay in server env vars).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "enabled": { "type": "boolean" },
+        "defaultRepo": { "type": "string", "maxLength": 160 },
+        "labelPrefix": { "type": "string", "maxLength": 32 },
+        "autoPushUrgent": { "type": "boolean" },
+        "autoRouteUrgentToFixQueue": { "type": "boolean" },
+        "webhookUrl": { "type": "string", "maxLength": 300 },
+        "notifyOnCreate": { "type": "boolean" },
+        "notifyOnStatusChange": { "type": "boolean" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "enabled", "updatedBy", "updatedAt"]
+    },
+    "MetaState": {
+      "title": "MetaState",
+      "description": "Sentinel state flags (e.g., workspace initialization guard).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "seeded": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "seeded", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Allowlisted admin records."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Public non-PII user profiles."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Strictly private user PII (email)."
+    },
+    "/memberships/{userId}": {
+      "schema": { "$ref": "#/entities/Membership" },
+      "description": "Single-source-of-truth org membership lookup for Tier 1 isolation."
+    },
+    "/orgs/{orgId}": {
+      "schema": { "$ref": "#/entities/ClientOrg" },
+      "description": "Client organizations."
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/Project" },
+      "description": "Managed software solutions and Git repo bindings."
+    },
+    "/tickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/Ticket" },
+      "description": "Multi-org support tickets and queued engineering issues."
+    },
+    "/tickets/{ticketId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/TicketComment" },
+      "description": "Public and internal comment threads per ticket."
+    },
+    "/tickets/{ticketId}/attachments/{attachmentId}": {
+      "schema": { "$ref": "#/entities/TicketAttachment" },
+      "description": "Screenshot and file attachment metadata per ticket (blobs live in Firebase Storage)."
+    },
+    "/plugins/{pluginId}": {
+      "schema": { "$ref": "#/entities/PluginConfig" },
+      "description": "Operator-managed plugin configurations (no secrets stored)."
+    },
+    "/meta/{metaId}": {
+      "schema": { "$ref": "#/entities/MetaState" },
+      "description": "Operator-managed workspace initialization sentinel."
+    }
+  }
+}

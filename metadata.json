@@ -1,0 +1,8 @@
+{
+  "name": "RelayDesk",
+  "description": "Lightweight multi-org Tier 1 support portal, unified project queue, and plugin-extensible bi-directional Git issue sync hub.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
