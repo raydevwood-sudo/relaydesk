@@ -26,6 +26,7 @@ import {
   buildDuplicateRejectionReason,
   findDuplicateCandidates,
 } from '../lib/duplicateDetection';
+import { getEnabledGitSyncProviders } from '../lib/gitSyncPlugins';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrors';
 import {
   getAdjacentTicketId,
@@ -825,28 +826,42 @@ export function TicketDrawer({
               )}
             </div>
 
-            {isAdmin && (
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={pushing}
-                  onClick={() => handlePushToGit('github-sync')}
-                  className="px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg text-slate-800 hover:bg-slate-50 disabled:opacity-60 flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-                >
-                  <GitPullRequest className="w-3.5 h-3.5" />
-                  <span>{ticket.gitProvider === 'github' && ticket.gitIssueNumber > 0 ? 'Update GitHub Issue' : 'Push to GitHub'}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={pushing}
-                  onClick={() => handlePushToGit('gitlab-sync')}
-                  className="px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg text-slate-800 hover:bg-slate-50 disabled:opacity-60 flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-                >
-                  <GitPullRequest className="w-3.5 h-3.5" />
-                  <span>{ticket.gitProvider === 'gitlab' && ticket.gitIssueNumber > 0 ? 'Update GitLab Issue' : 'Push to GitLab'}</span>
-                </button>
-              </div>
-            )}
+            {isAdmin && (() => {
+              const gitSync = getEnabledGitSyncProviders(pluginConfigs);
+              if (!gitSync.anyEnabled) {
+                return (
+                  <p className="mt-2.5 text-xs text-slate-500">
+                    No Git sync plugins enabled. Turn on GitHub or GitLab Sync in Plugins.
+                  </p>
+                );
+              }
+              return (
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  {gitSync.github && (
+                    <button
+                      type="button"
+                      disabled={pushing}
+                      onClick={() => handlePushToGit('github-sync')}
+                      className="px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg text-slate-800 hover:bg-slate-50 disabled:opacity-60 flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                    >
+                      <GitPullRequest className="w-3.5 h-3.5" />
+                      <span>{ticket.gitProvider === 'github' && ticket.gitIssueNumber > 0 ? 'Update GitHub Issue' : 'Push to GitHub'}</span>
+                    </button>
+                  )}
+                  {gitSync.gitlab && (
+                    <button
+                      type="button"
+                      disabled={pushing}
+                      onClick={() => handlePushToGit('gitlab-sync')}
+                      className="px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg text-slate-800 hover:bg-slate-50 disabled:opacity-60 flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                    >
+                      <GitPullRequest className="w-3.5 h-3.5" />
+                      <span>{ticket.gitProvider === 'gitlab' && ticket.gitIssueNumber > 0 ? 'Update GitLab Issue' : 'Push to GitLab'}</span>
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           {isAdmin && (

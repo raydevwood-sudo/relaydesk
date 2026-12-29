@@ -8,6 +8,7 @@ import {
   findDashboardDuplicatePairs,
   type TicketDuplicateSummary,
 } from '../lib/duplicateDetection';
+import { getEnabledGitSyncProviders, type GitSyncProviderId } from '../lib/gitSyncPlugins';
 import { isTypingTarget } from '../lib/keyboard';
 import {
   getSelectionState,
@@ -46,7 +47,7 @@ const COLUMNS: { key: TicketQueue; label: string; description: string }[] = [
   { key: 'backlog', label: 'Backlog', description: 'Planned enhancements and follow-ups' },
 ];
 
-type SyncProviderId = 'github-sync' | 'gitlab-sync';
+type SyncProviderId = GitSyncProviderId;
 
 export function BoardView({
   orgs,
@@ -78,6 +79,11 @@ export function BoardView({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const lastClickedIdRef = useRef<string | null>(null);
   const lastShiftRef = useRef(false);
+
+  const gitSync = useMemo(
+    () => getEnabledGitSyncProviders(pluginConfigs),
+    [pluginConfigs],
+  );
 
   const duplicateMap = useMemo(() => {
     if (!isAdmin) return new Map<string, TicketDuplicateSummary>();
@@ -426,24 +432,37 @@ export function BoardView({
 
           {selection.selectedCount > 0 && (
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => void handleBulkSync('github-sync')}
-                disabled={Boolean(syncingProvider)}
-                className="px-3 py-1.5 text-xs font-medium bg-slate-900 text-white rounded-lg hover:bg-slate-800 disabled:opacity-50 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${syncingProvider === 'github-sync' ? 'animate-spin' : ''}`} />
-                <span>Sync to GitHub</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleBulkSync('gitlab-sync')}
-                disabled={Boolean(syncingProvider)}
-                className="px-3 py-1.5 text-xs font-medium bg-white text-slate-800 border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${syncingProvider === 'gitlab-sync' ? 'animate-spin' : ''}`} />
-                <span>Sync to GitLab</span>
-              </button>
+              {gitSync.github && (
+                <button
+                  type="button"
+                  onClick={() => void handleBulkSync('github-sync')}
+                  disabled={Boolean(syncingProvider)}
+                  className="px-3 py-1.5 text-xs font-medium bg-slate-900 text-white rounded-lg hover:bg-slate-800 disabled:opacity-50 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingProvider === 'github-sync' ? 'animate-spin' : ''}`} />
+                  <span>Sync to GitHub</span>
+                </button>
+              )}
+              {gitSync.gitlab && (
+                <button
+                  type="button"
+                  onClick={() => void handleBulkSync('gitlab-sync')}
+                  disabled={Boolean(syncingProvider)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-lg disabled:opacity-50 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                    gitSync.github
+                      ? 'bg-white text-slate-800 border border-slate-300 hover:bg-slate-50'
+                      : 'bg-slate-900 text-white hover:bg-slate-800'
+                  }`}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingProvider === 'gitlab-sync' ? 'animate-spin' : ''}`} />
+                  <span>Sync to GitLab</span>
+                </button>
+              )}
+              {!gitSync.anyEnabled && (
+                <span className="text-xs text-slate-500">
+                  Enable GitHub or GitLab Sync in Plugins to bulk sync.
+                </span>
+              )}
               <button
                 type="button"
                 onClick={handleClearSelection}
