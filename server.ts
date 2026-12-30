@@ -5,10 +5,19 @@ import fs from 'fs';
 import path from 'path';
 import dns from 'dns/promises';
 import net from 'net';
+import http from 'http';
+import https from 'https';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
+import { normalizeBackendProvider } from './src/lib/backend/config';
 import { resolveFirebaseSettings, type RawFirebaseInput } from './src/lib/firebaseConfig';
 import { sanitizeTicketCheckResult } from './src/lib/ticketTriage';
+import {
+  extractProjectStatusesFromGraphQL,
+  mapGitHubToTicketStatus,
+  normalizeGitHubRepo,
+  type GitHubProjectItemNode,
+} from './src/lib/githubStatusMap';
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -49,7 +58,19 @@ function getResolvedFirebase() {
   }
 }
 
-const SERVER_FIREBASE = getResolvedFirebase();
+const BACKEND_PROVIDER = normalizeBackendProvider(
+  process.env.BACKEND_PROVIDER || process.env.VITE_BACKEND_PROVIDER,
+);
+const POCKETBASE_INTERNAL_URL = (
+  process.env.POCKETBASE_INTERNAL_URL ||
+  process.env.POCKETBASE_URL ||
+  'http://127.0.0.1:8090'
+)
+  .trim()
+  .replace(/\/+$/, '');
+const POCKETBASE_PUBLIC_URL = (process.env.VITE_POCKETBASE_URL || '/pb').trim().replace(/\/+$/, '');
+
+const SERVER_FIREBASE = BACKEND_PROVIDER === 'firebase' ? getResolvedFirebase() : null;
 if (SERVER_FIREBASE?.warning) {
   console.warn(SERVER_FIREBASE.warning);
 }
@@ -58,10 +79,15 @@ const FIREBASE_PROJECT_ID = (
   process.env.FIREBASE_PROJECT_ID ||
   ''
 ).trim();
-const OPERATOR_EMAIL = 'raydevwood@gmail.com';
+const OPERATOR_EMAIL = (
+  process.env.OPERATOR_EMAIL ||
+  process.env.VITE_OPERATOR_EMAIL ||
+  'raydevwood@gmail.com'
+).trim();
 const PORT = Number(process.env.PORT) || 3000;
 
 function getPublicFirebaseConfig() {
+  if (BACKEND_PROVIDER !== 'firebase') return null;
   const resolved = getResolvedFirebase();
   if (!resolved) {
     return null;
@@ -69,6 +95,14 @@ function getPublicFirebaseConfig() {
   return {
     ...resolved.config,
     databaseId: resolved.databaseId,
+  };
+}
+
+function getPublicBackendConfig() {
+  return {
+    provider: BACKEND_PROVIDER,
+    pocketbaseUrl: POCKETBASE_PUBLIC_URL,
+    operatorEmail: OPERATOR_EMAIL,
   };
 }
 
@@ -96,7 +130,7 @@ interface SyncWebhookEvent {
   issueNumber: number;
   title: string;
   action: string;
-  mappedStatus: 'open' | 'in_progress' | 'in_review' | 'resolved' | 'closed';
+  mappedStatus: 'open' | 'triaged' | 'in_progress' | 'in_review' | 'resolved' | 'closed';
   issueUrl: string;
   receivedAt: string;
   commentBody?: string;
@@ -186,6 +220,43 @@ async function verifyFirebaseIdToken(token: string) {
   };
 }
 
+async function verifyPocketBaseToken(token: string) {
+  const resp = await fetch(`${POCKETBASE_INTERNAL_URL}/api/collections/users/auth-refresh`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/json',
+    },
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!resp.ok) {
+    throw new Error('Invalid or expired PocketBase token');
+  }
+  const data = (await resp.json()) as {
+    record?: { id?: string; email?: string; role?: string; verified?: boolean };
+  };
+  const rec = data.record;
+  if (!rec?.id) throw new Error('Invalid PocketBase user record');
+  return {
+    uid: rec.id,
+    email: typeof rec.email === 'string' ? rec.email : '',
+    emailVerified: true,
+    isAdminFlag: rec.role === 'admin',
+  };
+}
+
+async function verifyRequestToken(token: string): Promise<{
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  isAdminFlag?: boolean;
+}> {
+  if (BACKEND_PROVIDER === 'pocketbase') {
+    return verifyPocketBaseToken(token);
+  }
+  return verifyFirebaseIdToken(token);
+}
+
 async function requireSignedInAuth(req: RawBodyRequest, res: Response, next: NextFunction) {
   const authHeader = req.headers.authorization || '';
   if (!authHeader.startsWith('Bearer ')) {
@@ -198,7 +269,7 @@ async function requireSignedInAuth(req: RawBodyRequest, res: Response, next: Nex
     return;
   }
   try {
-    const user = await verifyFirebaseIdToken(token);
+    const user = await verifyRequestToken(token);
     if (!user.emailVerified) {
       res.status(403).json({ error: 'Verified email required.' });
       return;
@@ -222,8 +293,11 @@ async function requireOperatorAuth(req: RawBodyRequest, res: Response, next: Nex
     return;
   }
   try {
-    const user = await verifyFirebaseIdToken(token);
-    if (!user.emailVerified || user.email.toLowerCase() !== OPERATOR_EMAIL.toLowerCase()) {
+    const user = await verifyRequestToken(token);
+    const isOperator =
+      Boolean(user.isAdminFlag) ||
+      (user.emailVerified && user.email.toLowerCase() === OPERATOR_EMAIL.toLowerCase());
+    if (!isOperator) {
       res.status(403).json({ error: 'Operator access required.' });
       return;
     }
@@ -304,11 +378,7 @@ function timingSafeMatch(a: string, b: string): boolean {
 const REPO_PATTERN = /^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/;
 
 function mapGitHubStateToStatus(action: string, state: string, labels: string[]): SyncWebhookEvent['mappedStatus'] {
-  if (state === 'closed' || action === 'closed') return 'closed';
-  if (labels.some((l) => l.includes('review') || l.includes('pr'))) return 'in_review';
-  if (labels.some((l) => l.includes('progress') || l.includes('fixing'))) return 'in_progress';
-  if (labels.some((l) => l.includes('resolved') || l.includes('fixed'))) return 'resolved';
-  return 'open';
+  return mapGitHubToTicketStatus({ action, state, labels }).status;
 }
 
 function statusToGitHubState(status: string): 'open' | 'closed' {
@@ -318,6 +388,52 @@ function statusToGitHubState(status: string): 'open' | 'closed' {
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
+
+  // ---------- Same-Origin Reverse Proxy for Self-Hosted PocketBase (/pb/*) ----------
+  if (BACKEND_PROVIDER === 'pocketbase') {
+    const pbOrigin = new URL(POCKETBASE_INTERNAL_URL);
+    const transport = pbOrigin.protocol === 'https:' ? https : http;
+    app.use('/pb', (req: Request, res: Response) => {
+      const targetPath = `${pbOrigin.pathname.replace(/\/+$/, '')}${req.url || '/'}`;
+      const proxyHeaders: http.OutgoingHttpHeaders = { ...req.headers };
+      delete proxyHeaders.host;
+      proxyHeaders.host = pbOrigin.host;
+
+      const proxyReq = transport.request(
+        {
+          protocol: pbOrigin.protocol,
+          hostname: pbOrigin.hostname,
+          port: pbOrigin.port || (pbOrigin.protocol === 'https:' ? 443 : 80),
+          method: req.method,
+          path: targetPath,
+          headers: proxyHeaders,
+        },
+        (proxyRes) => {
+          res.status(proxyRes.statusCode || 502);
+          for (const [key, value] of Object.entries(proxyRes.headers)) {
+            if (value !== undefined) {
+              res.setHeader(key, value);
+            }
+          }
+          proxyRes.pipe(res);
+        },
+      );
+
+      proxyReq.on('error', () => {
+        if (!res.headersSent) {
+          res.status(502).json({ error: 'PocketBase service unavailable.' });
+        }
+      });
+
+      req.on('close', () => {
+        if (!res.writableEnded) {
+          proxyReq.destroy();
+        }
+      });
+
+      req.pipe(proxyReq);
+    });
+  }
 
   app.use(
     express.json({
@@ -477,7 +593,8 @@ async function startServer() {
       existingIssueNumber,
     } = req.body ?? {};
 
-    if (typeof repo !== 'string' || !REPO_PATTERN.test(repo.trim())) {
+    const cleanRepo = typeof repo === 'string' ? normalizeGitHubRepo(repo) : null;
+    if (!cleanRepo) {
       res.status(400).json({ error: 'Repository must be in owner/repo format.' });
       return;
     }
@@ -485,7 +602,6 @@ async function startServer() {
       res.status(400).json({ error: 'Ticket title is required.' });
       return;
     }
-    const cleanRepo = repo.trim().replace(/\.git$/i, '');
 
     if (!token) {
       res.json({
@@ -577,6 +693,189 @@ async function startServer() {
     } catch (err) {
       res.status(502).json({
         error: err instanceof Error ? err.message : 'GitHub sync request failed.',
+      });
+    }
+  });
+
+  // ---------- GitHub Issue Status Pull (REST + Projects v2 GraphQL) ----------
+  app.post('/api/plugins/github/pull', requireOperatorAuth, async (req: RawBodyRequest, res: Response) => {
+    const token = process.env.GITHUB_TOKEN?.trim();
+    const { repo, issueNumber } = req.body ?? {};
+
+    const cleanRepo = typeof repo === 'string' ? normalizeGitHubRepo(repo) : null;
+    if (!cleanRepo) {
+      res.status(400).json({ error: 'Repository must be in owner/repo format.' });
+      return;
+    }
+    const targetIssueNum = Number(issueNumber);
+    if (!Number.isInteger(targetIssueNum) || targetIssueNum <= 0 || targetIssueNum > 1_000_000_000) {
+      res.status(400).json({ error: 'A valid positive GitHub issue number is required.' });
+      return;
+    }
+
+    if (!token) {
+      res.json({
+        configured: false,
+        provider: 'github',
+        message: 'GITHUB_TOKEN was not found on the server. Add exact uppercase GITHUB_TOKEN in Settings -> Secrets.',
+      });
+      return;
+    }
+
+    const ghHeaders = {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'RelayDesk-Sync',
+      'X-GitHub-Api-Version': '2022-11-28',
+    };
+
+    try {
+      const restResp = await fetch(
+        `https://api.github.com/repos/${cleanRepo}/issues/${targetIssueNum}`,
+        {
+          method: 'GET',
+          headers: ghHeaders,
+          signal: AbortSignal.timeout(8000),
+        },
+      );
+
+      if (!restResp.ok) {
+        const detail = await restResp.text();
+        if (restResp.status === 404) {
+          res.status(502).json({
+            error: `GitHub could not find "${cleanRepo}" issue #${targetIssueNum} (404). Verify the repo and GITHUB_TOKEN access.`,
+          });
+          return;
+        }
+        res.status(502).json({
+          error: `GitHub API returned ${restResp.status} for "${cleanRepo}" #${targetIssueNum}: ${detail.slice(0, 240)}`,
+        });
+        return;
+      }
+
+      const issue = (await restResp.json()) as {
+        number: number;
+        html_url: string;
+        state: string;
+        state_reason?: string | null;
+        labels?: Array<{ name?: string } | string>;
+      };
+
+      const labels = Array.isArray(issue.labels)
+        ? issue.labels
+            .map((l) => (typeof l === 'string' ? l : String(l?.name || '')))
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [];
+
+      // Query GitHub Projects v2 Status field via GraphQL (graceful fallback if token lacks read:project)
+      let projectStatuses: string[] = [];
+      let projectScopeWarning = false;
+      const [owner, name] = cleanRepo.split('/');
+
+      try {
+        const gqlResp = await fetch('https://api.github.com/graphql', {
+          method: 'POST',
+          headers: {
+            ...ghHeaders,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            query: `
+              query PullIssueProjectStatus($owner: String!, $name: String!, $number: Int!) {
+                repository(owner: $owner, name: $name) {
+                  issue(number: $number) {
+                    projectItems(first: 10) {
+                      nodes {
+                        project { title }
+                        fieldValueByName(name: "Status") {
+                          ... on ProjectV2ItemFieldSingleSelectValue { name }
+                        }
+                        fieldValues(first: 10) {
+                          nodes {
+                            ... on ProjectV2ItemFieldSingleSelectValue {
+                              name
+                              field {
+                                ... on ProjectV2SingleSelectField { name }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            `,
+            variables: { owner, name, number: targetIssueNum },
+          }),
+          signal: AbortSignal.timeout(8000),
+        });
+
+        if (gqlResp.ok) {
+          const gqlJson = (await gqlResp.json()) as {
+            data?: {
+              repository?: {
+                issue?: {
+                  projectItems?: {
+                    nodes?: Array<GitHubProjectItemNode | null>;
+                  } | null;
+                } | null;
+              } | null;
+            };
+            errors?: Array<{ type?: string; message?: string }>;
+          };
+
+          const gqlErrors = Array.isArray(gqlJson.errors) ? gqlJson.errors : [];
+          if (
+            gqlErrors.some((e) => {
+              const type = (e.type || '').toUpperCase();
+              const msg = (e.message || '').toLowerCase();
+              return (
+                type === 'INSUFFICIENT_SCOPES' ||
+                type === 'FORBIDDEN' ||
+                msg.includes('read:project') ||
+                msg.includes('projectitems')
+              );
+            })
+          ) {
+            projectScopeWarning = true;
+          }
+
+          projectStatuses = extractProjectStatusesFromGraphQL(
+            gqlJson.data?.repository?.issue?.projectItems?.nodes,
+          );
+        } else if (gqlResp.status === 401 || gqlResp.status === 403) {
+          projectScopeWarning = true;
+        }
+      } catch {
+        // Non-fatal: REST state & labels are still returned cleanly.
+      }
+
+      const mapped = mapGitHubToTicketStatus({
+        state: issue.state,
+        stateReason: issue.state_reason,
+        labels,
+        projectStatuses,
+      });
+
+      res.json({
+        configured: true,
+        synced: true,
+        provider: 'github',
+        issueNumber: issue.number,
+        issueUrl: issue.html_url,
+        githubState: issue.state,
+        labels,
+        projectStatuses,
+        projectScopeWarning,
+        mappedStatus: mapped.status,
+        statusSource: mapped.source,
+        matchedValue: mapped.matchedValue || '',
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'GitHub status pull failed.',
       });
     }
   });
@@ -819,11 +1118,16 @@ async function startServer() {
     app.get('*', (_req, res) => {
       const html = fs.readFileSync(indexPath, 'utf-8');
       const publicConfig = getPublicFirebaseConfig();
-      if (!publicConfig) {
-        res.type('html').send(html);
-        return;
+      const backendConfig = getPublicBackendConfig();
+      const scripts = [
+        `<script>window.__RELAYDESK_BACKEND__=${escapeJsonForScript(backendConfig)};</script>`,
+      ];
+      if (publicConfig) {
+        scripts.push(
+          `<script>window.__RELAYDESK_FIREBASE_CONFIG__=${escapeJsonForScript(publicConfig)};</script>`,
+        );
       }
-      const scriptTag = `<script>window.__RELAYDESK_FIREBASE_CONFIG__=${escapeJsonForScript(publicConfig)};</script>`;
+      const scriptTag = scripts.join('');
       const injected = html.includes('</head>')
         ? html.replace('</head>', `${scriptTag}</head>`)
         : `${scriptTag}${html}`;
@@ -832,9 +1136,11 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(
-      `RelayDesk server running on http://localhost:${PORT} (Firebase project: ${FIREBASE_PROJECT_ID || 'UNCONFIGURED'})`,
-    );
+    const backendLabel =
+      BACKEND_PROVIDER === 'pocketbase'
+        ? `PocketBase (${POCKETBASE_INTERNAL_URL})`
+        : `Firebase (${FIREBASE_PROJECT_ID || 'UNCONFIGURED'})`;
+    console.log(`RelayDesk server running on http://localhost:${PORT} [backend: ${backendLabel}]`);
   });
 }
 

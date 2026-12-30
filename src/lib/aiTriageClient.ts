@@ -1,4 +1,4 @@
-import { auth } from './firebase';
+import { getBackend } from './backend';
 import { buildTriageCandidates, type TicketCheckResult } from './ticketTriage';
 import type { Ticket, TicketCategory } from './types';
 
@@ -11,11 +11,10 @@ export async function runTicketTriageCheck(params: {
   projectId?: string;
   excludeTicketId?: string;
 }): Promise<TicketCheckResult> {
-  const user = auth.currentUser;
-  if (!user) {
+  const token = await getBackend().getAuthToken();
+  if (!token) {
     throw new Error('Sign in required to run duplicate and scope check.');
   }
-  const token = await user.getIdToken();
   const candidates = buildTriageCandidates(params.existingTickets, {
     orgId: params.orgId,
     projectId: params.projectId,

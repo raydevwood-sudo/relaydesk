@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { Check, Copy, LogOut } from 'lucide-react';
-import { signOut } from 'firebase/auth';
-import { auth } from '../lib/firebase';
+import { getBackend } from '../lib/backend';
 
 export function PendingAccessView({ uid, email, displayName }: { uid: string; email: string; displayName: string }) {
   const [copied, setCopied] = useState(false);
@@ -18,7 +17,7 @@ export function PendingAccessView({ uid, email, displayName }: { uid: string; em
         <span className="font-display text-base font-bold text-slate-900">RelayDesk</span>
         <button
           type="button"
-          onClick={() => signOut(auth)}
+          onClick={() => void getBackend().signOut()}
           className="flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 whitespace-nowrap cursor-pointer"
         >
           <LogOut className="w-3.5 h-3.5" />

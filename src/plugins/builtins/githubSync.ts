@@ -1,3 +1,4 @@
+import { extractGitHubRepoFromUrl } from '../../lib/githubStatusMap';
 import type { RelayPlugin } from '../types';
 
 export const githubSyncPlugin: RelayPlugin = {
@@ -5,8 +6,8 @@ export const githubSyncPlugin: RelayPlugin = {
   name: 'GitHub Issues Sync',
   version: '1.0.0',
   category: 'git-sync',
-  description: 'Push queued tickets to GitHub Issues and ingest HMAC-verified status/comment webhooks bi-directionally.',
-  capabilities: ['Create & update GitHub issues', 'Label mapping', 'Inbound webhook status sync'],
+  description: 'Push queued tickets to GitHub Issues and pull live issue, label, and GitHub Project statuses.',
+  capabilities: ['Create & update GitHub issues', 'Pull issue & Project board status', 'Inbound webhook status sync'],
   requiredServerSecrets: ['GITHUB_TOKEN', 'GITHUB_WEBHOOK_SECRET'],
   configFields: [
     {
@@ -74,6 +75,47 @@ export const githubSyncPlugin: RelayPlugin = {
     const data = await resp.json();
     if (!resp.ok) {
       return { configured: true, synced: false, provider: 'github', error: data.error || 'GitHub push failed.' };
+    }
+    return data;
+  },
+  async pullTicket(ticket, ctx) {
+    if (ticket.gitProvider !== 'github' || !ticket.gitIssueNumber || ticket.gitIssueNumber <= 0) {
+      return {
+        configured: true,
+        synced: false,
+        provider: 'github',
+        error: 'Push this ticket to GitHub before pulling its status.',
+      };
+    }
+    const repo = (
+      extractGitHubRepoFromUrl(ticket.gitIssueUrl) ||
+      ctx.project?.gitRepo ||
+      ctx.config.defaultRepo ||
+      ''
+    ).trim();
+    if (!repo) {
+      return {
+        configured: false,
+        provider: 'github',
+        error: 'Set a GitHub repository (owner/repo) on this project or in the GitHub Sync plugin.',
+      };
+    }
+
+    const resp = await fetch('/api/plugins/github/pull', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${ctx.idToken}`,
+      },
+      body: JSON.stringify({
+        repo,
+        issueNumber: ticket.gitIssueNumber,
+      }),
+    });
+
+    const data = await resp.json();
+    if (!resp.ok) {
+      return { configured: true, synced: false, provider: 'github', error: data.error || 'GitHub status pull failed.' };
     }
     return data;
   },

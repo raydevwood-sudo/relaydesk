@@ -1,0 +1,175 @@
+[
+  {
+    "name": "orgs",
+    "type": "base",
+    "system": false,
+    "fields": [
+      { "name": "slug", "type": "text", "required": true, "max": 80 },
+      { "name": "name", "type": "text", "required": true, "max": 100 },
+      { "name": "primaryDomain", "type": "text", "required": false, "max": 120 },
+      { "name": "defaultProjectId", "type": "text", "required": false, "max": 80 },
+      { "name": "createdBy", "type": "text", "required": true, "max": 64 }
+    ],
+    "indexes": ["CREATE UNIQUE INDEX idx_orgs_slug ON orgs (slug)"],
+    "listRule": "@request.auth.id != '' && (@request.auth.role = 'admin' || @collection.memberships.uid ?= @request.auth.id && @collection.memberships.orgId ?= slug && @collection.memberships.active ?= true)",
+    "viewRule": "@request.auth.id != '' && (@request.auth.role = 'admin' || @collection.memberships.uid ?= @request.auth.id && @collection.memberships.orgId ?= slug && @collection.memberships.active ?= true)",
+    "createRule": "@request.auth.role = 'admin'",
+    "updateRule": "@request.auth.role = 'admin'",
+    "deleteRule": "@request.auth.role = 'admin'"
+  },
+  {
+    "name": "projects",
+    "type": "base",
+    "system": false,
+    "fields": [
+      { "name": "projectKeyId", "type": "text", "required": true, "max": 80 },
+      { "name": "name", "type": "text", "required": true, "max": 100 },
+      { "name": "key", "type": "text", "required": true, "max": 12 },
+      { "name": "description", "type": "text", "required": false, "max": 500 },
+      { "name": "orgId", "type": "text", "required": true, "max": 80 },
+      { "name": "sharedOrgIds", "type": "json", "required": false },
+      { "name": "gitProvider", "type": "text", "required": true, "max": 16 },
+      { "name": "gitRepo", "type": "text", "required": false, "max": 140 },
+      { "name": "status", "type": "text", "required": true, "max": 24 },
+      { "name": "ownerId", "type": "text", "required": true, "max": 64 },
+      { "name": "ticketCounter", "type": "number", "required": false }
+    ],
+    "indexes": ["CREATE UNIQUE INDEX idx_projects_key_id ON projects (projectKeyId)"],
+    "listRule": "@request.auth.id != '' && (@request.auth.role = 'admin' || @collection.memberships.uid ?= @request.auth.id && @collection.memberships.active ?= true)",
+    "viewRule": "@request.auth.id != '' && (@request.auth.role = 'admin' || @collection.memberships.uid ?= @request.auth.id && @collection.memberships.active ?= true)",
+    "createRule": "@request.auth.role = 'admin'",
+    "updateRule": "@request.auth.id != '' && (@request.auth.role = 'admin' || @collection.memberships.uid ?= @request.auth.id && @collection.memberships.active ?= true)",
+    "deleteRule": "@request.auth.role = 'admin'"
+  },
+  {
+    "name": "memberships",
+    "type": "base",
+    "system": false,
+    "fields": [
+      { "name": "uid", "type": "text", "required": true, "max": 64 },
+      { "name": "orgId", "type": "text", "required": true, "max": 80 },
+      { "name": "role", "type": "text", "required": true, "max": 16 },
+      { "name": "displayName", "type": "text", "required": true, "max": 100 },
+      { "name": "active", "type": "bool", "required": false },
+      { "name": "assignedBy", "type": "text", "required": true, "max": 64 }
+    ],
+    "indexes": ["CREATE UNIQUE INDEX idx_memberships_uid ON memberships (uid)"],
+    "listRule": "@request.auth.id != '' && (@request.auth.role = 'admin' || uid = @request.auth.id)",
+    "viewRule": "@request.auth.id != '' && (@request.auth.role = 'admin' || uid = @request.auth.id)",
+    "createRule": "@request.auth.role = 'admin'",
+    "updateRule": "@request.auth.role = 'admin'",
+    "deleteRule": "@request.auth.role = 'admin'"
+  },
+  {
+    "name": "tickets",
+    "type": "base",
+    "system": false,
+    "fields": [
+      { "name": "ticketKey", "type": "text", "required": true, "max": 24 },
+      { "name": "title", "type": "text", "required": true, "max": 140 },
+      { "name": "description", "type": "text", "required": false, "max": 4000 },
+      { "name": "orgId", "type": "text", "required": true, "max": 80 },
+      { "name": "projectId", "type": "text", "required": true, "max": 80 },
+      { "name": "reporterUid", "type": "text", "required": true, "max": 64 },
+      { "name": "reporterName", "type": "text", "required": true, "max": 100 },
+      { "name": "category", "type": "text", "required": true, "max": 24 },
+      { "name": "priority", "type": "text", "required": true, "max": 16 },
+      { "name": "queue", "type": "text", "required": true, "max": 24 },
+      { "name": "status", "type": "text", "required": true, "max": 24 },
+      { "name": "gitProvider", "type": "text", "required": true, "max": 16 },
+      { "name": "gitIssueNumber", "type": "number", "required": false },
+      { "name": "gitIssueUrl", "type": "text", "required": false, "max": 300 },
+      { "name": "gitSyncState", "type": "text", "required": true, "max": 24 },
+      { "name": "labels", "type": "json", "required": false },
+      { "name": "commentCount", "type": "number", "required": false },
+      { "name": "rejectionReason", "type": "text", "required": false, "max": 500 },
+      { "name": "duplicateOfKey", "type": "text", "required": false, "max": 24 }
+    ],
+    "indexes": ["CREATE INDEX idx_tickets_org ON tickets (orgId)"],
+    "listRule": "@request.auth.id != '' && (@request.auth.role = 'admin' || (@collection.memberships.uid ?= @request.auth.id && @collection.memberships.orgId ?= orgId && @collection.memberships.active ?= true))",
+    "viewRule": "@request.auth.id != '' && (@request.auth.role = 'admin' || (@collection.memberships.uid ?= @request.auth.id && @collection.memberships.orgId ?= orgId && @collection.memberships.active ?= true))",
+    "createRule": "@request.auth.id != '' && (@request.auth.role = 'admin' || (@collection.memberships.uid ?= @request.auth.id && @collection.memberships.orgId ?= @request.body.orgId && @collection.memberships.active ?= true && @request.body.reporterUid = @request.auth.id && @request.body.queue = 'intake' && @request.body.status = 'open'))",
+    "updateRule": "@request.auth.id != '' && (@request.auth.role = 'admin' || (@collection.memberships.uid ?= @request.auth.id && @collection.memberships.orgId ?= orgId && @collection.memberships.active ?= true && status != 'closed' && status != 'rejected'))",
+    "deleteRule": "@request.auth.role = 'admin'"
+  },
+  {
+    "name": "comments",
+    "type": "base",
+    "system": false,
+    "fields": [
+      { "name": "ticketId", "type": "text", "required": true, "max": 64 },
+      { "name": "orgId", "type": "text", "required": true, "max": 80 },
+      { "name": "authorUid", "type": "text", "required": true, "max": 64 },
+      { "name": "authorName", "type": "text", "required": true, "max": 100 },
+      { "name": "authorRole", "type": "text", "required": true, "max": 16 },
+      { "name": "body", "type": "text", "required": true, "max": 2500 },
+      { "name": "source", "type": "text", "required": true, "max": 16 },
+      { "name": "visibility", "type": "text", "required": true, "max": 16 }
+    ],
+    "indexes": ["CREATE INDEX idx_comments_ticket ON comments (ticketId)"],
+    "listRule": "@request.auth.id != '' && (@request.auth.role = 'admin' || (visibility = 'public' && @collection.memberships.uid ?= @request.auth.id && @collection.memberships.orgId ?= orgId && @collection.memberships.active ?= true))",
+    "viewRule": "@request.auth.id != '' && (@request.auth.role = 'admin' || (visibility = 'public' && @collection.memberships.uid ?= @request.auth.id && @collection.memberships.orgId ?= orgId && @collection.memberships.active ?= true))",
+    "createRule": "@request.auth.id != '' && (@request.auth.role = 'admin' || (@request.body.visibility = 'public' && @request.body.authorUid = @request.auth.id && @collection.memberships.uid ?= @request.auth.id && @collection.memberships.orgId ?= @request.body.orgId && @collection.memberships.active ?= true))",
+    "updateRule": "@request.auth.role = 'admin'",
+    "deleteRule": "@request.auth.role = 'admin'"
+  },
+  {
+    "name": "attachments",
+    "type": "base",
+    "system": false,
+    "fields": [
+      { "name": "ticketId", "type": "text", "required": true, "max": 64 },
+      { "name": "orgId", "type": "text", "required": true, "max": 80 },
+      { "name": "name", "type": "text", "required": true, "max": 140 },
+      { "name": "contentType", "type": "text", "required": true, "max": 100 },
+      { "name": "size", "type": "number", "required": true },
+      { "name": "uploadedBy", "type": "text", "required": true, "max": 64 },
+      { "name": "uploadedByName", "type": "text", "required": true, "max": 100 },
+      {
+        "name": "file",
+        "type": "file",
+        "required": true,
+        "maxSelect": 1,
+        "maxSize": 10485760,
+        "mimeTypes": [
+          "image/png",
+          "image/jpeg",
+          "image/webp",
+          "image/gif",
+          "application/pdf",
+          "text/plain",
+          "text/csv"
+        ]
+      }
+    ],
+    "indexes": ["CREATE INDEX idx_attachments_ticket ON attachments (ticketId)"],
+    "listRule": "@request.auth.id != '' && (@request.auth.role = 'admin' || (@collection.memberships.uid ?= @request.auth.id && @collection.memberships.orgId ?= orgId && @collection.memberships.active ?= true))",
+    "viewRule": "@request.auth.id != '' && (@request.auth.role = 'admin' || (@collection.memberships.uid ?= @request.auth.id && @collection.memberships.orgId ?= orgId && @collection.memberships.active ?= true))",
+    "createRule": "@request.auth.id != '' && (@request.auth.role = 'admin' || (@request.body.uploadedBy = @request.auth.id && @collection.memberships.uid ?= @request.auth.id && @collection.memberships.orgId ?= @request.body.orgId && @collection.memberships.active ?= true))",
+    "updateRule": "@request.auth.role = 'admin'",
+    "deleteRule": "@request.auth.role = 'admin' || uploadedBy = @request.auth.id"
+  },
+  {
+    "name": "plugins",
+    "type": "base",
+    "system": false,
+    "fields": [
+      { "name": "pluginId", "type": "text", "required": true, "max": 64 },
+      { "name": "enabled", "type": "bool", "required": false },
+      { "name": "defaultRepo", "type": "text", "required": false, "max": 140 },
+      { "name": "labelPrefix", "type": "text", "required": false, "max": 40 },
+      { "name": "autoPushUrgent", "type": "bool", "required": false },
+      { "name": "autoRouteUrgentToFixQueue", "type": "bool", "required": false },
+      { "name": "webhookUrl", "type": "text", "required": false, "max": 300 },
+      { "name": "notifyOnCreate", "type": "bool", "required": false },
+      { "name": "notifyOnStatusChange", "type": "bool", "required": false },
+      { "name": "updatedBy", "type": "text", "required": true, "max": 64 }
+    ],
+    "indexes": ["CREATE UNIQUE INDEX idx_plugins_plugin_id ON plugins (pluginId)"],
+    "listRule": "@request.auth.role = 'admin'",
+    "viewRule": "@request.auth.role = 'admin'",
+    "createRule": "@request.auth.role = 'admin'",
+    "updateRule": "@request.auth.role = 'admin'",
+    "deleteRule": "@request.auth.role = 'admin'"
+  }
+]

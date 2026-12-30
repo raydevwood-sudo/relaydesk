@@ -11,7 +11,16 @@ interface RuntimeFirebaseConfig {
   databaseId?: string;
 }
 
+interface RuntimeBackendConfig {
+  provider?: 'firebase' | 'pocketbase';
+  pocketbaseUrl?: string;
+  operatorEmail?: string;
+}
+
 interface ImportMetaEnv {
+  readonly VITE_BACKEND_PROVIDER?: string;
+  readonly VITE_POCKETBASE_URL?: string;
+  readonly VITE_OPERATOR_EMAIL?: string;
   readonly VITE_FIREBASE_API_KEY?: string;
   readonly VITE_FIREBASE_AUTH_DOMAIN?: string;
   readonly VITE_FIREBASE_PROJECT_ID?: string;
@@ -28,4 +37,5 @@ interface ImportMeta {
 
 interface Window {
   __RELAYDESK_FIREBASE_CONFIG__?: RuntimeFirebaseConfig;
+  __RELAYDESK_BACKEND__?: RuntimeBackendConfig;
 }

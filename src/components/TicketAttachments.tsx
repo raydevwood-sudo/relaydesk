@@ -1,9 +1,7 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { Download, ExternalLink, FileText, Loader2, Paperclip, Trash2, Upload, X } from 'lucide-react';
-import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { getBackend } from '../lib/backend';
 import { deleteTicketAttachment, uploadTicketAttachment } from '../lib/dataService';
-import { formatFirestoreErrorInfo, OperationType } from '../lib/firestoreErrors';
 import { shouldHandleEscape } from '../lib/keyboard';
 import {
   ATTACHMENT_ACCEPT_ATTR,
@@ -12,7 +10,6 @@ import {
   isSafeHttpsUrl,
   validateAttachmentFile,
 } from '../lib/attachments';
-import { getTimestampMs } from '../lib/ticketList';
 import type { Ticket, TicketAttachment } from '../lib/types';
 import { formatRelativeTime } from './StatusText';
 
@@ -47,33 +44,16 @@ export function TicketAttachments({
 
   useEffect(() => {
     setLoadError('');
-    const colRef = collection(db, 'tickets', ticket.id, 'attachments');
-    const q = isAdmin
-      ? query(colRef, limit(50))
-      : query(colRef, where('orgId', '==', ticket.orgId), limit(50));
-
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const list = snap.docs
-          .map((d) => d.data() as TicketAttachment)
-          .sort((a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt));
+    return getBackend().subscribeAttachments(
+      { ticketId: ticket.id, orgId: ticket.orgId, isAdmin },
+      (list) => {
         setAttachments(list);
         setLoadError('');
       },
-      (err) => {
-        const info = formatFirestoreErrorInfo(
-          err,
-          OperationType.LIST,
-          `tickets/${ticket.id}/attachments`,
-        );
-        console.error('Firestore Error: ', JSON.stringify(info));
-        setLoadError(
-          `Attachments are blocked by Firestore rules on database "${info.databaseId}". Publish the latest firestore.rules to that database.`,
-        );
+      (message) => {
+        setLoadError(message);
       },
     );
-    return unsub;
   }, [ticket.id, ticket.orgId, isAdmin]);
 
   useEffect(() => {

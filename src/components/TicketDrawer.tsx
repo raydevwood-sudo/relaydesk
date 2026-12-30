@@ -6,14 +6,14 @@ import {
   ExternalLink,
   GitPullRequest,
   Lock,
+  RefreshCw,
   Search,
   Send,
   Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
-import { collection, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore';
-import { auth, db } from '../lib/firebase';
+import { getBackend } from '../lib/backend';
 import {
   addTicketComment,
   deleteTicket,
@@ -27,7 +27,6 @@ import {
   findDuplicateCandidates,
 } from '../lib/duplicateDetection';
 import { getEnabledGitSyncProviders } from '../lib/gitSyncPlugins';
-import { handleFirestoreError, OperationType } from '../lib/firestoreErrors';
 import {
   getAdjacentTicketId,
   isSubmitChord,
@@ -93,6 +92,7 @@ export function TicketDrawer({
   const [visibility, setVisibility] = useState<'public' | 'internal'>('public');
   const [posting, setPosting] = useState(false);
   const [pushing, setPushing] = useState(false);
+  const [pulling, setPulling] = useState(false);
   const [saving, setSaving] = useState(false);
   const [rejectOpen, setRejectOpen] = useState(false);
   const [rejectPresetId, setRejectPresetId] = useState('duplicate');
@@ -194,27 +194,10 @@ export function TicketDrawer({
       setComments([]);
       return;
     }
-    const path = `tickets/${ticketId}/comments`;
-    const base = collection(db, path);
-    const q = isAdmin
-      ? query(base, orderBy('createdAt', 'asc'), limit(60))
-      : query(
-          base,
-          where('orgId', '==', ticketOrgId),
-          where('visibility', '==', 'public'),
-          orderBy('createdAt', 'asc'),
-          limit(60),
-        );
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        setComments(snap.docs.map((d) => ({ ...(d.data() as TicketComment), id: d.id })));
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.LIST, path);
-      },
+    return getBackend().subscribeComments(
+      { ticketId, orgId: ticketOrgId, isAdmin },
+      (list) => setComments(list),
     );
-    return unsub;
   }, [ticketId, ticketOrgId, isAdmin]);
 
   if (!ticket) return null;
@@ -228,14 +211,16 @@ export function TicketDrawer({
     try {
       await updateTicketOperator(ticket.id, updates);
       onNotify(`Updated ${ticket.ticketKey}.`);
-      if (updates.status && auth.currentUser) {
-        const token = await auth.currentUser.getIdToken();
-        void pluginRegistry.emitEvent(
-          'ticket.status_changed',
-          { ...ticket, ...updates },
-          pluginConfigs,
-          token,
-        );
+      if (updates.status) {
+        const token = await getBackend().getAuthToken();
+        if (token) {
+          void pluginRegistry.emitEvent(
+            'ticket.status_changed',
+            { ...ticket, ...updates },
+            pluginConfigs,
+            token,
+          );
+        }
       }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Update failed.', 'error');
@@ -257,7 +242,8 @@ export function TicketDrawer({
   };
 
   const handlePushToGit = async (providerId: 'github-sync' | 'gitlab-sync') => {
-    if (!auth.currentUser) return;
+    const token = await getBackend().getAuthToken();
+    if (!token) return;
     const cfg = pluginConfigs[providerId];
     if (!cfg) {
       onNotify('Configure this Git plugin in Plugins first.', 'error');
@@ -265,7 +251,6 @@ export function TicketDrawer({
     }
     setPushing(true);
     try {
-      const token = await auth.currentUser.getIdToken();
       const reporterEmail = await getReporterEmailForAdmin(ticket.reporterUid);
       const result = await pluginRegistry.pushToProvider(providerId, ticket, token, cfg, project, {
         orgName: org?.name || ticket.orgId,
@@ -293,6 +278,61 @@ export function TicketDrawer({
       onNotify(err instanceof Error ? err.message : 'Git sync failed.', 'error');
     } finally {
       setPushing(false);
+    }
+  };
+
+  const handlePullFromGitHub = async () => {
+    const token = await getBackend().getAuthToken();
+    if (!token) return;
+    const cfg = pluginConfigs['github-sync'];
+    if (!cfg || !cfg.enabled) {
+      onNotify('Enable the GitHub Issues Sync plugin in Plugins first.', 'error');
+      return;
+    }
+    setPulling(true);
+    try {
+      const result = await pluginRegistry.pullFromProvider('github-sync', ticket, token, cfg, project);
+      if (result.error) {
+        onNotify(result.error, 'error');
+        return;
+      }
+      if (!result.configured) {
+        onNotify(result.message || 'GITHUB_TOKEN is not configured yet. Add it in Settings -> Secrets.');
+        return;
+      }
+      if (result.synced && result.mappedStatus) {
+        const readable = result.mappedStatus.replace('_', ' ');
+        const sourceHint =
+          result.statusSource === 'project_status' && result.matchedValue
+            ? ` (GitHub Project: ${result.matchedValue})`
+            : result.statusSource === 'label' && result.matchedValue
+              ? ` (label: ${result.matchedValue})`
+              : result.statusSource === 'github_state'
+                ? ' (GitHub issue closed)'
+                : '';
+
+        if (result.mappedStatus !== ticket.status) {
+          await updateTicketOperator(ticket.id, { status: result.mappedStatus });
+          void pluginRegistry.emitEvent(
+            'ticket.status_changed',
+            { ...ticket, status: result.mappedStatus },
+            pluginConfigs,
+            token,
+          );
+          onNotify(`Updated ${ticket.ticketKey} to ${readable}${sourceHint}.`);
+        } else if (result.projectScopeWarning) {
+          onNotify(
+            `GitHub #${ticket.gitIssueNumber} is ${result.githubState || 'open'}, but GITHUB_TOKEN lacks read:project permission to read GitHub Project columns (like In Progress). Grant read:project or add an in-progress label.`,
+            'error',
+          );
+        } else {
+          onNotify(`${ticket.ticketKey} is already up to date (${readable}${sourceHint}).`);
+        }
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'GitHub status pull failed.', 'error');
+    } finally {
+      setPulling(false);
     }
   };
 
@@ -840,7 +880,7 @@ export function TicketDrawer({
                   {gitSync.github && (
                     <button
                       type="button"
-                      disabled={pushing}
+                      disabled={pushing || pulling}
                       onClick={() => handlePushToGit('github-sync')}
                       className="px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg text-slate-800 hover:bg-slate-50 disabled:opacity-60 flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                     >
@@ -848,10 +888,21 @@ export function TicketDrawer({
                       <span>{ticket.gitProvider === 'github' && ticket.gitIssueNumber > 0 ? 'Update GitHub Issue' : 'Push to GitHub'}</span>
                     </button>
                   )}
+                  {gitSync.github && ticket.gitProvider === 'github' && ticket.gitIssueNumber > 0 && (
+                    <button
+                      type="button"
+                      disabled={pushing || pulling}
+                      onClick={() => void handlePullFromGitHub()}
+                      className="px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg text-slate-800 hover:bg-slate-50 disabled:opacity-60 flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${pulling ? 'animate-spin' : ''}`} />
+                      <span>{pulling ? 'Pulling...' : 'Pull from GitHub'}</span>
+                    </button>
+                  )}
                   {gitSync.gitlab && (
                     <button
                       type="button"
-                      disabled={pushing}
+                      disabled={pushing || pulling}
                       onClick={() => handlePushToGit('gitlab-sync')}
                       className="px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg text-slate-800 hover:bg-slate-50 disabled:opacity-60 flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                     >

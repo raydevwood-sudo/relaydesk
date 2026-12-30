@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { auth } from '../lib/firebase';
+import { getBackend } from '../lib/backend';
 import { savePluginConfig, updateTicketOperator } from '../lib/dataService';
 import type {
   IntegrationServerStatus,
@@ -27,10 +27,10 @@ export function PluginsView({ adminUid, pluginConfigs, tickets, onNotify }: Plug
   const [loadingEvents, setLoadingEvents] = useState(false);
 
   const loadServerMeta = async () => {
-    if (!auth.currentUser) return;
+    const token = await getBackend().getAuthToken();
+    if (!token) return;
     setLoadingEvents(true);
     try {
-      const token = await auth.currentUser.getIdToken();
       const [sResp, eResp] = await Promise.all([
         fetch('/api/status', { headers: { Authorization: `Bearer ${token}` } }),
         fetch('/api/webhooks/events', { headers: { Authorization: `Bearer ${token}` } }),

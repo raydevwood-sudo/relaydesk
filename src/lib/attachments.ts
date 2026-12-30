@@ -85,8 +85,13 @@ export function formatBytes(bytes: number): string {
   return `${mb.toFixed(mb >= 10 ? 0 : 1)} MB`;
 }
 
+const SAFE_POCKETBASE_FILE_PATH = /^\/pb\/api\/files\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9._-]+(\?[a-zA-Z0-9_=&%-]*)?$/;
+
 export function isSafeHttpsUrl(raw: string): boolean {
   if (!raw) return false;
+  if (SAFE_POCKETBASE_FILE_PATH.test(raw) && !raw.includes('..')) {
+    return true;
+  }
   try {
     return new URL(raw).protocol === 'https:';
   } catch {

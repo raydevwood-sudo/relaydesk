@@ -1,5 +1,11 @@
 import type { PluginConfig, Project, Ticket } from '../lib/types';
-import type { PluginHookContext, PluginPushResult, RelayPlugin, TicketRoutingDecision } from './types';
+import type {
+  PluginHookContext,
+  PluginPullResult,
+  PluginPushResult,
+  RelayPlugin,
+  TicketRoutingDecision,
+} from './types';
 
 class PluginRegistry {
   private plugins = new Map<string, RelayPlugin>();
@@ -62,6 +68,27 @@ class PluginRegistry {
       orgName: meta?.orgName,
       orgSlug: meta?.orgSlug,
       reporterEmail: meta?.reporterEmail,
+    });
+  }
+
+  async pullFromProvider(
+    providerId: 'github-sync' | 'gitlab-sync',
+    ticket: Ticket,
+    idToken: string,
+    config: PluginConfig,
+    project?: Project,
+  ): Promise<PluginPullResult> {
+    const plugin = this.plugins.get(providerId);
+    if (!plugin?.pullTicket) {
+      return { configured: false, error: `Plugin "${providerId}" does not support pulling status.` };
+    }
+    if (!config.enabled) {
+      return { configured: false, error: `Enable the ${plugin.name} plugin first.` };
+    }
+    return plugin.pullTicket(ticket, {
+      idToken,
+      config,
+      project,
     });
   }
 

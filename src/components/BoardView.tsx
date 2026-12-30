@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Copy, GitPullRequest, Loader2, Plus, RefreshCw, Search, X } from 'lucide-react';
 import type { ClientOrg, PluginConfig, Project, Ticket, TicketPriority, TicketQueue } from '../lib/types';
-import { auth } from '../lib/firebase';
+import { getBackend } from '../lib/backend';
 import { getReporterEmailForAdmin, updateTicketOperator } from '../lib/dataService';
 import {
   buildDuplicateMap,
@@ -73,7 +73,7 @@ export function BoardView({
   const statusFilter = controlledStatusFilter ?? internalStatusFilter;
   const setStatusFilter = onChangeStatusFilter ?? setInternalStatusFilter;
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [syncingProvider, setSyncingProvider] = useState<SyncProviderId | null>(null);
+  const [syncingProvider, setSyncingProvider] = useState<SyncProviderId | 'github-pull' | null>(null);
   const [syncProgress, setSyncProgress] = useState<{ done: number; total: number } | null>(null);
   const selectAllRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -117,6 +117,10 @@ export function BoardView({
   const visibleSelectedTickets = useMemo(
     () => filtered.filter((t) => selectedIdSet.has(t.id)),
     [filtered, selectedIdSet],
+  );
+  const selectedLinkedGitHubTickets = useMemo(
+    () => visibleSelectedTickets.filter((t) => t.gitProvider === 'github' && t.gitIssueNumber > 0),
+    [visibleSelectedTickets],
   );
 
   useEffect(() => {
@@ -189,7 +193,8 @@ export function BoardView({
 
   const handleBulkSync = async (providerId: SyncProviderId) => {
     if (visibleSelectedTickets.length === 0 || syncingProvider) return;
-    if (!auth.currentUser) {
+    const token = await getBackend().getAuthToken();
+    if (!token) {
       onNotify('Sign in again before syncing issues.', 'error');
       return;
     }
@@ -214,7 +219,6 @@ export function BoardView({
     let stoppedUnconfigured = false;
 
     try {
-      const token = await auth.currentUser.getIdToken();
       for (let i = 0; i < visibleSelectedTickets.length; i += 1) {
         const ticket = visibleSelectedTickets[i];
         const project = projects.find((p) => p.id === ticket.projectId);
@@ -289,6 +293,92 @@ export function BoardView({
       }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Bulk sync failed.', 'error');
+    } finally {
+      setSyncingProvider(null);
+      setSyncProgress(null);
+    }
+  };
+
+  const handleBulkPullGitHub = async () => {
+    if (selectedLinkedGitHubTickets.length === 0 || syncingProvider) return;
+    const token = await getBackend().getAuthToken();
+    if (!token) {
+      onNotify('Sign in again before pulling GitHub statuses.', 'error');
+      return;
+    }
+    const cfg = pluginConfigs['github-sync'];
+    if (!cfg || !cfg.enabled) {
+      onNotify('Enable the GitHub Issues Sync plugin in Plugins first.', 'error');
+      return;
+    }
+
+    setSyncingProvider('github-pull');
+    setSyncProgress({ done: 0, total: selectedLinkedGitHubTickets.length });
+
+    let updatedCount = 0;
+    let unchangedCount = 0;
+    let scopeWarnCount = 0;
+    let failedCount = 0;
+    let firstError = '';
+    let stoppedUnconfigured = false;
+
+    try {
+      for (let i = 0; i < selectedLinkedGitHubTickets.length; i += 1) {
+        const ticket = selectedLinkedGitHubTickets[i];
+        const project = projects.find((p) => p.id === ticket.projectId);
+        try {
+          const result = await pluginRegistry.pullFromProvider('github-sync', ticket, token, cfg, project);
+          if (!result.configured && !result.error) {
+            stoppedUnconfigured = true;
+            onNotify(
+              result.message || 'GITHUB_TOKEN is not configured yet. Add it in Settings -> Secrets.',
+              'error',
+            );
+            break;
+          }
+          if (result.error) {
+            failedCount += 1;
+            if (!firstError) firstError = `${ticket.ticketKey}: ${result.error}`;
+          } else if (result.synced && result.mappedStatus) {
+            if (result.projectScopeWarning) scopeWarnCount += 1;
+            if (result.mappedStatus !== ticket.status) {
+              await updateTicketOperator(ticket.id, { status: result.mappedStatus });
+              updatedCount += 1;
+            } else {
+              unchangedCount += 1;
+            }
+          }
+        } catch (err) {
+          failedCount += 1;
+          if (!firstError) {
+            firstError = `${ticket.ticketKey}: ${err instanceof Error ? err.message : 'Pull failed.'}`;
+          }
+        }
+        setSyncProgress({ done: i + 1, total: selectedLinkedGitHubTickets.length });
+      }
+
+      if (!stoppedUnconfigured) {
+        if (failedCount > 0) {
+          onNotify(
+            `Updated ${updatedCount}, unchanged ${unchangedCount}, failed ${failedCount}. ${firstError}`,
+            'error',
+          );
+        } else if (updatedCount > 0) {
+          onNotify(
+            `Pulled status updates for ${updatedCount} of ${selectedLinkedGitHubTickets.length} GitHub-linked tickets.`,
+          );
+          setSelectedIds([]);
+        } else if (scopeWarnCount > 0) {
+          onNotify(
+            'Checked linked GitHub issues, but GITHUB_TOKEN lacks read:project permission to read GitHub Project columns (like In Progress).',
+            'error',
+          );
+        } else {
+          onNotify(`All ${unchangedCount} linked GitHub ${unchangedCount === 1 ? 'ticket is' : 'tickets are'} already up to date.`);
+        }
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Bulk GitHub pull failed.', 'error');
     } finally {
       setSyncingProvider(null);
       setSyncProgress(null);
@@ -423,8 +513,9 @@ export function BoardView({
               <span className="inline-flex items-center gap-1.5 text-xs text-blue-800 font-medium">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 <span>
-                  Syncing {syncProgress.done} / {syncProgress.total} to{' '}
-                  {syncingProvider === 'github-sync' ? 'GitHub' : 'GitLab'}...
+                  {syncingProvider === 'github-pull'
+                    ? `Pulling ${syncProgress.done} / ${syncProgress.total} from GitHub...`
+                    : `Syncing ${syncProgress.done} / ${syncProgress.total} to ${syncingProvider === 'github-sync' ? 'GitHub' : 'GitLab'}...`}
                 </span>
               </span>
             )}
@@ -441,6 +532,17 @@ export function BoardView({
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${syncingProvider === 'github-sync' ? 'animate-spin' : ''}`} />
                   <span>Sync to GitHub</span>
+                </button>
+              )}
+              {gitSync.github && selectedLinkedGitHubTickets.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleBulkPullGitHub()}
+                  disabled={Boolean(syncingProvider)}
+                  className="px-3 py-1.5 text-xs font-medium bg-white text-slate-800 border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingProvider === 'github-pull' ? 'animate-spin' : ''}`} />
+                  <span>Pull from GitHub ({selectedLinkedGitHubTickets.length})</span>
                 </button>
               )}
               {gitSync.gitlab && (

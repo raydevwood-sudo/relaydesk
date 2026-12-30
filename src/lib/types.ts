@@ -1,4 +1,7 @@
-import type { Timestamp } from 'firebase/firestore';
+export type TimestampValue =
+  | { toDate?: () => Date; toMillis?: () => number; seconds?: number }
+  | Date
+  | string;
 
 export type TicketCategory = 'bug' | 'feature' | 'incident' | 'question';
 export type TicketPriority = 'low' | 'medium' | 'high' | 'urgent';
@@ -21,8 +24,8 @@ export interface ClientOrg {
   primaryDomain?: string;
   defaultProjectId?: string;
   createdBy: string;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
 }
 
 export interface Project {
@@ -37,8 +40,8 @@ export interface Project {
   status: 'active' | 'maintenance' | 'archived';
   ownerId: string;
   ticketCounter: number;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
 }
 
 export interface Ticket {
@@ -62,8 +65,8 @@ export interface Ticket {
   commentCount: number;
   rejectionReason?: string;
   duplicateOfKey?: string;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
 }
 
 export interface TicketComment {
@@ -76,7 +79,7 @@ export interface TicketComment {
   body: string;
   source: 'portal' | 'github' | 'gitlab';
   visibility: 'public' | 'internal';
-  createdAt?: Timestamp;
+  createdAt?: TimestampValue;
 }
 
 export interface TicketAttachment {
@@ -90,7 +93,7 @@ export interface TicketAttachment {
   downloadUrl: string;
   uploadedBy: string;
   uploadedByName: string;
-  createdAt?: Timestamp;
+  createdAt?: TimestampValue;
 }
 
 export interface Membership {
@@ -100,8 +103,8 @@ export interface Membership {
   displayName: string;
   active: boolean;
   assignedBy: string;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  createdAt?: TimestampValue;
+  updatedAt?: TimestampValue;
 }
 
 export interface PluginConfig {
@@ -115,7 +118,7 @@ export interface PluginConfig {
   notifyOnCreate?: boolean;
   notifyOnStatusChange?: boolean;
   updatedBy: string;
-  updatedAt?: Timestamp;
+  updatedAt?: TimestampValue;
 }
 
 export interface SyncWebhookEvent {
@@ -126,7 +129,7 @@ export interface SyncWebhookEvent {
   issueNumber: number;
   title: string;
   action: string;
-  mappedStatus: 'open' | 'in_progress' | 'in_review' | 'resolved' | 'closed';
+  mappedStatus: 'open' | 'triaged' | 'in_progress' | 'in_review' | 'resolved' | 'closed';
   issueUrl: string;
   receivedAt: string;
   commentBody?: string;

@@ -11,25 +11,12 @@ import {
   Ticket as TicketIcon,
   X,
 } from 'lucide-react';
-import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import { getBackend, type AppUser } from './lib/backend';
 import {
-  collection,
-  doc,
-  getDoc,
-  limit,
-  onSnapshot,
-  orderBy,
-  query,
-  where,
-} from 'firebase/firestore';
-import { auth, db, OPERATOR_EMAIL, testConnection } from './lib/firebase';
-import {
-  buildDefaultPluginMap,
   projectBelongsToOrg,
   seedStarterWorkspace,
   syncUserProfile,
 } from './lib/dataService';
-import { handleFirestoreError, OperationType } from './lib/firestoreErrors';
 import { isTypingTarget, shouldHandleEscape } from './lib/keyboard';
 import { filterUnconfirmedPending, mergeAndSortTickets } from './lib/ticketList';
 import type {
@@ -57,7 +44,7 @@ ensurePluginsRegistered();
 
 function Workspace() {
   const [authReady, setAuthReady] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<AppUser | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [membership, setMembership] = useState<Membership | null>(null);
   const [roleLoading, setRoleLoading] = useState(false);
@@ -91,8 +78,9 @@ function Workspace() {
   };
 
   useEffect(() => {
-    void testConnection();
-    const unsub = onAuthStateChanged(auth, (u) => {
+    const backend = getBackend();
+    void backend.testConnection();
+    const unsub = backend.subscribeAuth((u) => {
       setUser(u);
       setAuthReady(true);
     });
@@ -188,30 +176,10 @@ function Workspace() {
     setRoleLoading(true);
     (async () => {
       try {
+        const backend = getBackend();
         await syncUserProfile(user);
-        const adminEmailMatch =
-          user.emailVerified && user.email?.toLowerCase() === OPERATOR_EMAIL.toLowerCase();
-        let adminDocExists = false;
-        if (!adminEmailMatch) {
-          try {
-            const adminSnap = await getDoc(doc(db, 'admins', user.uid));
-            adminDocExists = adminSnap.exists();
-          } catch {
-            adminDocExists = false;
-          }
-        }
-        const resolvedAdmin = adminEmailMatch || adminDocExists;
-        let resolvedMembership: Membership | null = null;
-        if (!resolvedAdmin) {
-          try {
-            const mSnap = await getDoc(doc(db, 'memberships', user.uid));
-            if (mSnap.exists()) {
-              resolvedMembership = mSnap.data() as Membership;
-            }
-          } catch (err) {
-            handleFirestoreError(err, OperationType.GET, `memberships/${user.uid}`);
-          }
-        }
+        const { isAdmin: resolvedAdmin, membership: resolvedMembership } =
+          await backend.resolveUserRole(user);
         if (!cancelled) {
           setIsAdmin(resolvedAdmin);
           setMembership(resolvedMembership);
@@ -233,7 +201,7 @@ function Workspace() {
 
   const userOrgId = isAdmin ? null : membership?.active ? membership.orgId : null;
 
-  // Real-time Firestore listeners (strictly gated on auth + role, bounded with limit)
+  // Real-time backend subscriptions (Firebase Firestore or PocketBase)
   useEffect(() => {
     if (!authReady || !user || roleLoading) return;
     if (!isAdmin && !userOrgId) {
@@ -245,74 +213,16 @@ function Workspace() {
     pendingTicketsRef.current.clear();
 
     setDataLoading(true);
+    const backend = getBackend();
+    const scope = { isAdmin, userOrgId };
     const unsubs: Array<() => void> = [];
 
-    const orgsQuery = isAdmin
-      ? query(collection(db, 'orgs'), limit(50))
-      : query(collection(db, 'orgs'), where('id', '==', userOrgId), limit(5));
+    unsubs.push(backend.subscribeOrgs(scope, (list) => setOrgs(list)));
+    unsubs.push(backend.subscribeProjects(scope, (list) => setProjects(list)));
     unsubs.push(
-      onSnapshot(
-        orgsQuery,
-        (snap) => {
-          setOrgs(snap.docs.map((d) => ({ ...(d.data() as ClientOrg), id: d.id })));
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'orgs'),
-      ),
-    );
-
-    if (isAdmin) {
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'projects'), limit(50)),
-          (snap) => {
-            setProjects(snap.docs.map((d) => ({ ...(d.data() as Project), id: d.id })));
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'projects'),
-        ),
-      );
-    } else {
-      const legacyMap = new Map<string, Project>();
-      const sharedMap = new Map<string, Project>();
-      const flushProjects = () => {
-        const merged = new Map<string, Project>([...legacyMap, ...sharedMap]);
-        setProjects(Array.from(merged.values()));
-      };
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'projects'), where('orgId', '==', userOrgId), limit(30)),
-          (snap) => {
-            legacyMap.clear();
-            for (const d of snap.docs) legacyMap.set(d.id, { ...(d.data() as Project), id: d.id });
-            flushProjects();
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'projects'),
-        ),
-      );
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'projects'), where('sharedOrgIds', 'array-contains', userOrgId), limit(30)),
-          (snap) => {
-            sharedMap.clear();
-            for (const d of snap.docs) sharedMap.set(d.id, { ...(d.data() as Project), id: d.id });
-            flushProjects();
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'projects'),
-        ),
-      );
-    }
-
-    const ticketsQuery = isAdmin
-      ? query(collection(db, 'tickets'), orderBy('updatedAt', 'desc'), limit(150))
-      : query(
-          collection(db, 'tickets'),
-          where('orgId', '==', userOrgId),
-          limit(100),
-        );
-    unsubs.push(
-      onSnapshot(
-        ticketsQuery,
-        (snap) => {
-          const snapTickets = snap.docs.map((d) => ({ ...(d.data() as Ticket), id: d.id }));
+      backend.subscribeTickets(
+        scope,
+        (snapTickets) => {
           const remaining = filterUnconfirmedPending(
             pendingTicketsRef.current.values(),
             snapTickets,
@@ -321,37 +231,16 @@ function Workspace() {
           setTickets(mergeAndSortTickets(snapTickets, remaining));
           setDataLoading(false);
         },
-        (err) => {
+        () => {
           setDataLoading(false);
           notify('Unable to sync tickets in real time.', 'error');
-          handleFirestoreError(err, OperationType.LIST, 'tickets');
         },
       ),
     );
 
     if (isAdmin) {
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'memberships'), limit(100)),
-          (snap) => {
-            setMemberships(snap.docs.map((d) => d.data() as Membership));
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'memberships'),
-        ),
-      );
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'plugins'), limit(30)),
-          (snap) => {
-            const defaults = buildDefaultPluginMap(user.uid);
-            for (const d of snap.docs) {
-              defaults[d.id] = { ...(d.data() as PluginConfig), id: d.id };
-            }
-            setPluginConfigs(defaults);
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'plugins'),
-        ),
-      );
+      unsubs.push(backend.subscribeMemberships((list) => setMemberships(list)));
+      unsubs.push(backend.subscribePlugins(user.uid, (configs) => setPluginConfigs(configs)));
     }
 
     return () => {
@@ -474,7 +363,7 @@ function Workspace() {
           </div>
           <button
             type="button"
-            onClick={() => signOut(auth)}
+            onClick={() => void getBackend().signOut()}
             className="w-full px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 border border-slate-200 rounded-lg hover:bg-slate-50 flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
@@ -522,7 +411,7 @@ function Workspace() {
             <div className="p-4 border-t border-slate-200">
               <button
                 type="button"
-                onClick={() => signOut(auth)}
+                onClick={() => void getBackend().signOut()}
                 className="w-full py-2 text-xs font-medium border border-slate-200 rounded-lg text-slate-700"
               >
                 Sign out
